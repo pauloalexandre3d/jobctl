@@ -72,14 +72,27 @@ jobs map[string]*Job
 type JobStatus string
 
 const (
-    StatusRunning JobStatus = "running"
-    StatusExited  JobStatus = "exited"  // process finished naturally
-    StatusFailed  JobStatus = "failed"  // process finished with non-zero exit code
-    StatusKilled  JobStatus = "killed"  // process was stopped via Stop()
+StatusRunning JobStatus = "running"
+StatusExited  JobStatus = "exited"  // process finished naturally
+StatusFailed  JobStatus = "failed"  // process finished with non-zero exit code
+StatusKilled  JobStatus = "killed"  // process was stopped via Stop()
 )
 ```
 
 See [os.ProcessState](https://pkg.go.dev/os#ProcessState) for how exit codes and signals are retrieved.
+
+### JobResult
+
+```go
+type JobResult struct {
+Status   JobStatus
+ExitCode int
+Signal   string
+Error    string
+}
+```
+
+`JobResult` is returned by `Status()` and maps directly to `StatusResponse` in the proto.
 
 ### Job
 
@@ -113,10 +126,10 @@ done bool // true when process has exited
 
 ```go
 type Worker interface {
-    Start(ctx context.Context, owner, cmd string, args []string) (jobID string, err error)
-    Stop(ctx context.Context, caller, jobID string) error
-    Status(ctx context.Context, caller, jobID string) (*JobStatus, error)
-    Stream(ctx context.Context, caller, jobID string) (<-chan []byte, error)
+Start(ctx context.Context, owner, cmd string, args []string) (jobID string, err error)
+Stop(ctx context.Context, caller, jobID string) error
+Status(ctx context.Context, caller, jobID string) (*JobResult, error)
+Stream(ctx context.Context, caller, jobID string) (<-chan []byte, error)
 }
 ```
 
@@ -167,6 +180,11 @@ message StatusResponse {
   string signal    = 3;
   string error     = 4;
 }
+// signal: name of the OS signal that terminated the process e.g. "SIGKILL".
+//         Only set if the process was killed by a signal, empty otherwise.
+// error:  unexpected error e.g. process failed to start.
+//         Only set if neither a natural exit nor a signal occurred.
+// signal and error are mutually exclusive — only one will be set at a time.
  
 message StreamRequest {
   string id = 1;
@@ -260,6 +278,17 @@ username := cert.Subject.CommonName       // e.g. "alice"
 role     := cert.Subject.Organization[0] // e.g. "user" or "admin"
 ```
 
+Authorization is enforced in the gRPC server handler before delegating to the worker library. Roles are determined by a hardcoded map of certificate CN to role:
+
+```go
+var roles = map[string]string{
+    "alice": "user",
+    "paulo": "admin",
+}
+```
+
+> TODO: replace hardcoded map with a dynamic role store for production use.
+
 Authorization rules:
 
 | Operation | user | admin |
@@ -289,15 +318,18 @@ Authorization rules:
 1. Client sends `StreamRequest` with job UUID
 2. Server retrieves the job's `OutputBuffer`
 3. Server starts a loop with cursor at offset 0:
-    - Read all available bytes from cursor to end of buffer
-    - Send bytes to client via gRPC stream
+    - Read up to 32KB of available bytes from cursor
+    - Send chunk to client via gRPC stream `Send()` blocks until the client is ready (backpressure handled by gRPC)
+    - Advance cursor by bytes sent
     - If process still running and no new data: wait on `sync.Cond`
     - If process exited and cursor at end: close stream
 4. On client disconnect, server exits the loop cleanly (no goroutine leak)
 
+> Reading in fixed 32KB chunks avoids sending arbitrarily large byte slices to the client and keeps memory usage predictable.
+
 ### Edge case: command not found
 
-If the command does not exist on the machine, `cmd.Start()` returns an error immediately — no process is spawned. The server must handle this cleanly:
+If the command does not exist on the machine, `cmd.Start()` returns an error immediately -- no process is spawned. The server must handle this cleanly:
 
 1. Do not store the job in `JobManager`
 2. Return a gRPC error to the client with code `NotFound` and a message like `exec: "foobar": executable file not found in $PATH`
