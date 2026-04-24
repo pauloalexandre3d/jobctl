@@ -66,6 +66,21 @@ jobs map[string]*Job
 
 `RWMutex` is used because multiple clients may read job state or stream output concurrently. Writes (start, stop) require exclusive access.
 
+### JobStatus
+
+```go
+type JobStatus string
+
+const (
+    StatusRunning JobStatus = "running"
+    StatusExited  JobStatus = "exited"  // process finished naturally
+    StatusFailed  JobStatus = "failed"  // process finished with non-zero exit code
+    StatusKilled  JobStatus = "killed"  // process was stopped via Stop()
+)
+```
+
+See [os.ProcessState](https://pkg.go.dev/os#ProcessState) for how exit codes and signals are retrieved.
+
 ### Job
 
 ```go
@@ -93,7 +108,20 @@ data []byte
 done bool // true when process has exited
 }
 ```
- 
+
+### Worker Library Interface
+
+```go
+type Worker interface {
+    Start(ctx context.Context, owner, cmd string, args []string) (jobID string, err error)
+    Stop(ctx context.Context, caller, jobID string) error
+    Status(ctx context.Context, caller, jobID string) (*JobStatus, error)
+    Stream(ctx context.Context, caller, jobID string) (<-chan []byte, error)
+}
+```
+
+The gRPC server depends only on this interface, keeping it decoupled from the implementation and easy to test with a mock.
+
 ---
 
 ## API
@@ -153,7 +181,7 @@ message StreamResponse {
 
 ```bash
 # Start a job
-$ jobctl start systemctl status cups.service
+$ jobctl start --cert alice -- systemctl status cups.service
 Started job: 3f2a1b4c-...
  
 # Stream output
@@ -172,6 +200,27 @@ $ jobctl stop 3f2a1b4c-...
 Stopped job: 3f2a1b4c-...
 ```
 
+#### Flags
+
+`jobctl` uses persistent flags for connection settings, available to all subcommands:
+
+```bash
+--server   string   server address (default "localhost:50051")
+--cert     string   path to client certificate
+--key      string   path to client key
+--ca       string   path to CA certificate
+```
+
+#### Separating `jobctl` flags from command arguments
+
+When the command being run has its own flags (e.g. `ls -l`), use `--` to separate them:
+
+```bash
+$ jobctl start --cert alice.crt -- ls -l
+```
+
+Everything after `--` is treated as the command and its arguments. This is standard POSIX behaviour, supported via [pflag](https://github.com/spf13/pflag) which Cobra uses internally.
+
 ---
 
 ## Authentication & Authorization
@@ -187,10 +236,10 @@ TLS configuration:
 
 **Certificate structure:**
 ```
-ca.crt / ca.key                        — Certificate Authority
-server.crt / server.key                — server identity
-client-alice.crt / client-alice.key    — CN=alice, O=user
-client-admin.crt / client-admin.key    — CN=admin, O=admin
+ca.crt / ca.key                        -- Certificate Authority
+server.crt / server.key                -- server identity
+client-alice.crt / client-alice.key    -- CN=alice, O=user
+client-admin.crt / client-admin.key    -- CN=paulo, O=admin
 ```
 
 Certificates are generated locally using the provided Makefile task:
@@ -219,7 +268,7 @@ Authorization rules:
 | Stop      | own jobs only | ✓ any job |
 | Status    | own jobs only | ✓ any job |
 | Stream    | own jobs only | ✓ any job |
- 
+
 ---
 
 ## Implementation Details
@@ -229,6 +278,8 @@ Authorization rules:
 1. Server receives `StartRequest`
 2. Generates a UUID as the job ID
 3. Creates `exec.Cmd`, sets `Stdout` and `Stderr` to pipe into `OutputBuffer`
+
+> stdout and stderr are merged into a single stream. This simplifies the implementation and preserves output order as the user would see it in a terminal. The ability to distinguish between the two streams is left as a TODO.
 4. Stores job in `JobManager` under the UUID
 5. Starts the process in a goroutine; on exit, marks job as done and closes the buffer
 6. Returns UUID to client
