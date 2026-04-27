@@ -74,7 +74,6 @@ type JobStatus string
 const (
 StatusRunning JobStatus = "running"
 StatusExited  JobStatus = "exited"  // process finished naturally
-StatusFailed  JobStatus = "failed"  // process finished with non-zero exit code
 StatusKilled  JobStatus = "killed"  // process was stopped via Stop()
 )
 ```
@@ -177,8 +176,7 @@ message StatusRequest {
 enum JobStatus {
   RUNNING = 0;
   EXITED  = 1;
-  FAILED  = 2;
-  KILLED  = 3;
+  KILLED  = 2;
 }
 
 message StatusResponse {
@@ -283,7 +281,7 @@ Identity and role are extracted from the client certificate on every request:
 ```go
 certs := peer.TLS().PeerCertificates
 if len(certs) == 0 {
-    return nil, status.Error(codes.Unauthenticated, "no client certificate provided")
+return nil, status.Error(codes.Unauthenticated, "no client certificate provided")
 }
 cert := certs[0]
 username := cert.Subject.CommonName       // e.g. "alice"
@@ -347,7 +345,7 @@ Error: command not found: foobar
 ### Stopping a job
 
 1. Server receives `StopRequest`
-2. Authorization check: is caller the owner or admin?
+2. gRPC layer has already verified the caller is the owner or admin before reaching here
 3. Calls `cmd.Process.Kill()` (sends SIGKILL)
 4. Marks job status accordingly
 ---
