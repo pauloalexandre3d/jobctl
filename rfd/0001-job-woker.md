@@ -174,16 +174,24 @@ message StatusRequest {
   string id = 1;
 }
  
-message StatusResponse {
-  bool   running   = 1;
-  int32  exit_code = 2;
-  string signal    = 3;
-  string error     = 4;
+enum JobStatus {
+  RUNNING = 0;
+  EXITED  = 1;
+  FAILED  = 2;
+  KILLED  = 3;
 }
-// signal: name of the OS signal that terminated the process e.g. "SIGKILL".
-//         Only set if the process was killed by a signal, empty otherwise.
-// error:  unexpected error e.g. process failed to start.
-//         Only set if neither a natural exit nor a signal occurred.
+
+message StatusResponse {
+  JobStatus status    = 1;
+  int32     exit_code = 2;
+  string    signal    = 3;
+  string    error     = 4;
+}
+// status:  current state of the job, aligned with the worker library JobStatus type.
+// signal:  name of the OS signal that terminated the process e.g. "SIGKILL".
+//          Only set if the process was killed by a signal, empty otherwise.
+// error:   unexpected error e.g. process failed to start.
+//          Only set if neither a natural exit nor a signal occurred.
 // signal and error are mutually exclusive — only one will be set at a time.
  
 message StreamRequest {
@@ -210,7 +218,7 @@ o cups.service - CUPS Scheduler
  
 # Check status
 $ jobctl status 3f2a1b4c-...
-running: false
+status: EXITED
 exit_code: 0
  
 # Stop a job
@@ -273,12 +281,19 @@ make certs   # generates CA, server, and client certificates using openssl
 Identity and role are extracted from the client certificate on every request:
 
 ```go
-cert := peer.TLS().PeerCertificates[0]
+certs := peer.TLS().PeerCertificates
+if len(certs) == 0 {
+    return nil, status.Error(codes.Unauthenticated, "no client certificate provided")
+}
+cert := certs[0]
 username := cert.Subject.CommonName       // e.g. "alice"
 role     := cert.Subject.Organization[0] // e.g. "user" or "admin"
 ```
 
-Authorization is enforced in the gRPC server handler before delegating to the worker library. Roles are determined by a hardcoded map of certificate CN to role:
+Authorization is enforced exclusively in the gRPC server handler before delegating to the worker library.
+The worker library trusts its caller and has no authorization logic.
+
+Roles are determined by a hardcoded map of certificate CN to role:
 
 ```go
 var roles = map[string]string{
@@ -362,8 +377,9 @@ Error: command not found: foobar
 - https://pkg.go.dev/sync#Cond
 - https://pkg.go.dev/sync#RWMutex
 - https://cobra.dev/
+- https://go.dev/doc/code
+- https://protobuf.dev/
 - https://antonz.org/go-concurrency/
-- - https://protobuf.dev/
 - https://man7.org/linux/man-pages/man1/tail.1.html
 - https://google.github.io/styleguide/go/
 - https://www.dolthub.com/blog/2022-11-28-go-os-exec-patterns/
