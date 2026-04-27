@@ -127,9 +127,9 @@ done bool // true when process has exited
 ```go
 type Worker interface {
 Start(ctx context.Context, owner, cmd string, args []string) (jobID string, err error)
-Stop(ctx context.Context, caller, jobID string) error
-Status(ctx context.Context, caller, jobID string) (*JobResult, error)
-Stream(ctx context.Context, caller, jobID string) (<-chan []byte, error)
+Stop(ctx context.Context, jobID string) error
+Status(ctx context.Context, jobID string) (*JobResult, error)
+Stream(ctx context.Context, jobID string) (<-chan []byte, error)
 }
 ```
 
@@ -292,17 +292,6 @@ role     := cert.Subject.Organization[0] // e.g. "user" or "admin"
 
 Authorization is enforced exclusively in the gRPC server handler before delegating to the worker library.
 The worker library trusts its caller and has no authorization logic.
-
-Roles are determined by a hardcoded map of certificate CN to role:
-
-```go
-var roles = map[string]string{
-    "alice": "user",
-    "paulo": "admin",
-}
-```
-
-> TODO: replace hardcoded map with a dynamic role store for production use.
 
 Authorization rules:
 
